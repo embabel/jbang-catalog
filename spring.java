@@ -75,6 +75,11 @@ public class spring {
         builder.environment().put("ASSISTANT_BOOTSTRAP_WORLD", world);
         builder.environment().put("ASSISTANT_INFRASTRUCTURE_MCP_DEVELOPER_ENDPOINT_ENABLED", "true");
         builder.environment().put("ASSISTANT_INFRASTRUCTURE_MCP_DEFAULT_MODE", "DEVELOPER");
+        /* The person who started it owns the world. With no identity provider every account
+           resolves to this role, which the server defaults to `user`: the log, machine health and
+           model sources then answer 403 to the only person there is. The appliance's compose
+           files default it to `admin` for the same reason. */
+        builder.environment().putIfAbsent("ORG_ROLE_FALLBACK", "admin");
 
         System.out.println();
         System.out.println("Embabel for Spring (experimental), appliance build " + BUILD);
