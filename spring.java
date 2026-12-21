@@ -24,9 +24,15 @@ import java.util.List;
  * It downloads the stock appliance jar once, makes a data folder with a user and an MCP token, and
  * starts the appliance on localhost. Nothing is installed anywhere else.
  *
- *   jbang spring@embabel [--port 7042] [--data <folder>] [--world <git URL or owner/repo>]
+ *   jbang spring@embabel [--port 7042] [--data <folder>] [--world <git URL or owner/repo>] [--store <graph URL>]
  *
- * EMBABEL_PORT, EMBABEL_DATA_DIR and EMBABEL_WORLD do the same as the three options.
+ * EMBABEL_PORT, EMBABEL_DATA_DIR, EMBABEL_WORLD and EMBABEL_STORE do the same as the four options.
+ *
+ * --store keeps the graph in your own database instead of the appliance's built-in engine:
+ *   neo4j://[user@]host[:7687][/database]   Neo4j, over Bolt
+ *   falkordb://host[:6379][/graph]          FalkorDB
+ * The password comes from EMBABEL_STORE_PASSWORD, never the command line, where other users of the
+ * machine could read it. A world stays in the store it was made in: for another store, use another --data folder.
  */
 public class spring {
 
@@ -51,6 +57,8 @@ public class spring {
         String world = worldUrl(option(args, "--world", System.getenv("EMBABEL_WORLD"), STARTER_WORLD));
         /* The world is cloned only when the data folder has none: one that is already there is used as it is. */
         boolean existing = Files.isDirectory(data.resolve("embabel/assistant/users").resolve(USER));
+
+        Store store = Store.parse(option(args, "--store", System.getenv("EMBABEL_STORE"), ""));
 
         requireFree(port);
         Path app = Files.createDirectories(data.resolve("app").resolve(BUILD));
@@ -80,6 +88,7 @@ public class spring {
            model sources then answer 403 to the only person there is. The appliance's compose
            files default it to `admin` for the same reason. */
         builder.environment().putIfAbsent("ORG_ROLE_FALLBACK", "admin");
+        store.configure(builder.environment());
 
         System.out.println();
         System.out.println("Embabel for Spring (experimental), appliance build " + BUILD);
@@ -88,6 +97,7 @@ public class spring {
         if (existing && !world.equals(STARTER_WORLD)) {
             System.out.println("               --world is ignored: this data folder has a world. Use another --data folder to start one from " + world);
         }
+        System.out.println("  Graph        " + store.described());
         System.out.println("  Console      http://127.0.0.1:" + port + "/ui/");
         System.out.println("  MCP          http://127.0.0.1:" + port + "/mcp/code");
         System.out.println("  MCP token    " + token);
@@ -99,6 +109,67 @@ public class spring {
         Process appliance = builder.start();
         Runtime.getRuntime().addShutdownHook(new Thread(appliance::destroy));
         System.exit(appliance.waitFor());
+    }
+
+    /*
+     * Where the graph lives: the built-in engine (no URL), or a Neo4j or FalkorDB the user runs. Becomes
+     * the appliance's GRAPH_TYPE and NEO4J_* settings, which name the connection for either server.
+     */
+    record Store(String type, String host, int port, String user, String database) {
+
+        static Store parse(String given) {
+            if (given == null || given.isBlank()) return new Store("EMBABEL", null, 0, null, null);
+            URI uri;
+            try {
+                uri = URI.create(given.trim());
+            } catch (IllegalArgumentException e) {
+                return refuse(given);
+            }
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            String type;
+            int defaultPort;
+            String defaultDatabase;
+            switch (scheme) {
+                case "neo4j", "bolt" -> { type = "NEO4J"; defaultPort = 7687; defaultDatabase = "neo4j"; }
+                case "falkordb", "redis" -> { type = "FALKORDB"; defaultPort = 6379; defaultDatabase = "embabel"; }
+                default -> { return refuse(given); }
+            }
+            if (uri.getHost() == null) return refuse(given);
+            String user = uri.getUserInfo();
+            if (user != null && user.contains(":")) {
+                System.err.println("--store must not carry a password: set EMBABEL_STORE_PASSWORD instead.");
+                System.exit(2);
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath().replaceFirst("^/", "");
+            return new Store(type, uri.getHost(), uri.getPort() > 0 ? uri.getPort() : defaultPort, user,
+                    path.isBlank() ? defaultDatabase : path);
+        }
+
+        static Store refuse(String given) {
+            System.err.println("--store takes neo4j://host[:port][/database] or falkordb://host[:port][/graph], and was given '" + given + "'.");
+            System.exit(2);
+            return null;
+        }
+
+        void configure(java.util.Map<String, String> environment) {
+            /* No --store: the environment is left as it was, so a GRAPH_TYPE already exported still counts. */
+            if (host == null) return;
+            environment.put("GRAPH_TYPE", type);
+            environment.put("NEO4J_HOST", host);
+            environment.put("NEO4J_PORT", String.valueOf(port));
+            environment.put("NEO4J_DATABASE", database);
+            if (user != null) environment.put("NEO4J_USERNAME", user);
+            String password = System.getenv("EMBABEL_STORE_PASSWORD");
+            if (password != null) environment.put("NEO4J_PASSWORD", password);
+        }
+
+        String described() {
+            if (host == null) {
+                String exported = System.getenv("GRAPH_TYPE");
+                return exported == null || exported.isBlank() ? "the built-in engine, in the data folder" : "as GRAPH_TYPE=" + exported + " says";
+            }
+            return type.toLowerCase() + " at " + host + ":" + port + ", database '" + database + "'";
+        }
     }
 
     /* The value after [name] on the command line, else [fromEnvironment], else [otherwise]. */
